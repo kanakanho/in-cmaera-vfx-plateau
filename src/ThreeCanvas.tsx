@@ -1,12 +1,13 @@
+import type { BuildingData, DefaultLocation } from './type'
 import { useAtomValue } from 'jotai'
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 // import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { Sky } from 'three/examples/jsm/objects/Sky.js'
 import { threeJSMatrixAtom } from './atom/MatrixAtom'
+import { latLonToMeters } from './latLonToMeters'
 import { zCameraControlSchema, zMatrix4x4, zSendMessage } from './type'
 
-// const WS_URL = 'ws://192.168.101.39:3099/wss'
 const WS_URL = import.meta.env.VITE_WEBSOCKET_URL
 
 const ThreeCanvas: React.FC = () => {
@@ -18,12 +19,14 @@ const ThreeCanvas: React.FC = () => {
   }>({})
 
   const threeJSMatrix = useAtomValue(threeJSMatrixAtom)
+  const CITY_DATA_PATH = import.meta.env.VITE_BUILDING_DATA_URL_23
+  const [cityData, setCityData] = useState<BuildingData[]>([])
 
   useEffect(() => {
     // 初期化
     const scene = new THREE.Scene()
     const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1000)
-    camera.position.set(0.1, 0, 0)
+    camera.position.set(0, 0, 0)
     scene.add(camera)
     const renderer = new THREE.WebGLRenderer({ antialias: true })
     renderer.setPixelRatio(window.devicePixelRatio)
@@ -53,7 +56,6 @@ const ThreeCanvas: React.FC = () => {
 
     // threeWorld
     initSky(scene)
-    addBalls(scene, camera)
     setLight(scene)
 
     // レンダリング
@@ -143,12 +145,57 @@ const ThreeCanvas: React.FC = () => {
     }
   }, [threeJSMatrix])
 
+  // fetch city data
+  useEffect(() => {
+    fetch(`${CITY_DATA_PATH}`)
+      .then(response => response.json())
+      .then((data: any[]) => {
+        const buildingDatas: BuildingData[] = []
+        data.forEach((d) => {
+          const buildingData: BuildingData = {
+            id: d.id,
+            locations: d.location.map((l: DefaultLocation) => {
+              const { x, y } = latLonToMeters(+l.lat, +l.lon)
+              const { height } = l
+              return new THREE.Vector3(x, y, height)
+            }),
+          }
+          buildingDatas.push(buildingData)
+        })
+        setCityData(buildingDatas)
+      })
+      .catch((error) => {
+        console.error('Error fetching city data:', error)
+      })
+  }, [CITY_DATA_PATH])
+
+  useEffect(() => {
+    if (!cityData.length)
+      return
+    const { scene } = threeState.current
+    if (!scene)
+      return
+
+    // 新しい建物データを追加
+    initPlateau(scene, cityData)
+  }, [cityData])
+
   return <div ref={canvasRef} id="canvas" style={{ width: '100vw', height: '100vh' }} />
 }
 
 function setLight(scene: THREE.Scene) {
   const ambientLight = new THREE.AmbientLight(0xFFFFFF)
   scene.add(ambientLight)
+}
+
+function initFloor(scene: THREE.Scene, height: number) {
+  // 地面を作成
+  const geometry = new THREE.PlaneGeometry(100, 100)
+  const material = new THREE.MeshBasicMaterial({ color: 0x202020, side: THREE.DoubleSide })
+  const floor = new THREE.Mesh(geometry, material)
+  floor.rotation.x = -Math.PI / 2 // 地面を水平にする
+  floor.position.set(0, -height, 0) // 少し下に配置してカメラと重ならないようにする
+  scene.add(floor)
 }
 
 function initSky(scene: THREE.Scene) {
@@ -184,46 +231,147 @@ function initSky(scene: THREE.Scene) {
     sky_uniforms.sunPosition.value.copy(sunSphere.position)
   }
 }
+function initPlateau(scene: THREE.Scene, buildingData: BuildingData[]) {
+  // 全建物の重心を算出
+  const center = new THREE.Vector3()
+  let total = 0
+  buildingData.forEach((building) => {
+    building.locations.forEach((location) => {
+      center.add(location)
+      total++
+    })
+  })
+  if (total > 0)
+    center.divideScalar(total)
 
-function addBalls(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
-  const cameraPosition = camera.position.clone()
-  const radius = 1
-  const numBalls = 10
-  for (let i = 0; i < numBalls; i++) {
-    const angle = (i / numBalls) * Math.PI * 2
-    const x = cameraPosition.x + radius * Math.cos(angle)
-    const y = cameraPosition.y + radius * Math.sin(angle)
-    const z = cameraPosition.z
-    const position = new THREE.Vector3(x, y, z)
-    const color = Math.random() * 0xFFFFFF
-    createBall(scene, position, color)
-  }
-  for (let i = 0; i < numBalls; i++) {
-    const angle = (i / numBalls) * Math.PI * 2
-    const x = cameraPosition.x + radius * Math.cos(angle)
-    const y = cameraPosition.y + radius * Math.sin(angle)
-    const z = cameraPosition.z + radius * Math.sin(angle + Math.PI)
-    const position = new THREE.Vector3(x, y, z)
-    const color = Math.random() * 0xFFFFFF
-    createBall(scene, position, color)
-  }
-  for (let i = 0; i < numBalls; i++) {
-    const angle = (i / numBalls) * Math.PI * 2
-    const x = cameraPosition.x + radius * Math.cos(angle)
-    const y = cameraPosition.y + radius * Math.sin(angle + Math.PI / 2)
-    const z = cameraPosition.z + radius * Math.sin(angle)
-    const position = new THREE.Vector3(x, y, z)
-    const color = Math.random() * 0xFFFFFF
-    createBall(scene, position, color)
-  }
-}
+  const scale = 0.01
+  buildingData.forEach((building) => {
+    // 高さごとにグループ化
+    const floorHeight = Math.min(...building.locations.map(l => l.z))
+    const roofHeight = Math.max(...building.locations.map(l => l.z))
+    // floor/roofの頂点抽出
+    const floorVertices: THREE.Vector3[] = []
+    const roofVertices: THREE.Vector3[] = []
+    building.locations.forEach((location) => {
+      const shifted = new THREE.Vector3().copy(location).sub(center).multiplyScalar(scale)
+      if (Math.abs(location.z - floorHeight) < 1e-3) {
+        // XY平面でユニークな頂点のみ
+        if (!floorVertices.some(v => Math.abs(v.x - shifted.x) < 1e-6 && Math.abs(v.y - shifted.y) < 1e-6)) {
+          floorVertices.push(new THREE.Vector3(shifted.x, shifted.y, shifted.z))
+        }
+      }
+      if (Math.abs(location.z - roofHeight) < 1e-3) {
+        if (!roofVertices.some(v => Math.abs(v.x - shifted.x) < 1e-6 && Math.abs(v.y - shifted.y) < 1e-6)) {
+          roofVertices.push(new THREE.Vector3(shifted.x, shifted.y, shifted.z))
+        }
+      }
+    })
+    if (floorVertices.length < 3)
+      return
 
-function createBall(scene: THREE.Scene, position: THREE.Vector3, color: number) {
-  const geometry = new THREE.SphereGeometry(0.1, 32, 32)
-  const material = new THREE.MeshBasicMaterial({ color })
-  const ball = new THREE.Mesh(geometry, material)
-  ball.position.copy(position)
-  scene.add(ball)
+    // // 床ポリゴン（ShapeGeometry）
+    // const shape = new THREE.Shape()
+    // floorVertices.forEach((v, i) => {
+    //   if (i === 0)
+    //     shape.moveTo(v.x, v.y)
+    //   else shape.lineTo(v.x, v.y)
+    // })
+    // const floorGeom = new THREE.ShapeGeometry(shape)
+    // floorGeom.translate(0, 0, floorHeight * scale)
+    // const floorMat = new THREE.MeshBasicMaterial({ color: 0xCCCCCC, side: THREE.DoubleSide })
+    // const floorMesh = new THREE.Mesh(floorGeom, floorMat)
+    // floorMesh.rotation.x = -Math.PI / 2 // 床を水平にする
+    // scene.add(floorMesh)
+
+    // // 屋根ポリゴン（ShapeGeometry）
+    // if (roofVertices.length >= 3) {
+    //   const roofShape = new THREE.Shape()
+    //   roofVertices.forEach((v, i) => {
+    //     if (i === 0)
+    //       roofShape.moveTo(v.x, v.y)
+    //     else roofShape.lineTo(v.x, v.y)
+    //   })
+    //   const roofGeom = new THREE.ShapeGeometry(roofShape)
+    //   roofGeom.translate(0, 0, roofHeight * scale)
+    //   const roofMat = new THREE.MeshBasicMaterial({ color: 0x999999, side: THREE.DoubleSide })
+    //   const roofMesh = new THREE.Mesh(roofGeom, roofMat)
+    //   roofMesh.rotation.x = -Math.PI / 2 // 屋根を水平にする
+    //   scene.add(roofMesh)
+    // }
+
+    // 壁面（floorとroofの頂点を順に結ぶ）
+    for (let i = 0; i < floorVertices.length; i++) {
+      const next = (i + 1) % floorVertices.length
+      const v1 = floorVertices[i]
+      const v2 = floorVertices[next]
+      // 対応するroof頂点を探す
+      const r1 = roofVertices.find(v => Math.abs(v.x - v1.x) < 1e-6 && Math.abs(v.y - v1.y) < 1e-6)
+      const r2 = roofVertices.find(v => Math.abs(v.x - v2.x) < 1e-6 && Math.abs(v.y - v2.y) < 1e-6)
+      if (r1 && r2) {
+        // 四角形ポリゴン（2三角形）
+        const wallGeom = new THREE.BufferGeometry()
+        const wallVerts = [
+          v1.x,
+          v1.y,
+          v1.z,
+          v2.x,
+          v2.y,
+          v2.z,
+          r2.x,
+          r2.y,
+          r2.z,
+          r1.x,
+          r1.y,
+          r1.z,
+        ]
+        const indices = [0, 1, 2, 0, 2, 3]
+        wallGeom.setAttribute('position', new THREE.Float32BufferAttribute(wallVerts, 3))
+        wallGeom.setIndex(indices)
+        wallGeom.computeVertexNormals()
+        const wallMat = new THREE.MeshBasicMaterial({ color: 0xAAAAAA, side: THREE.DoubleSide })
+        const wallMesh = new THREE.Mesh(wallGeom, wallMat)
+        wallMesh.rotation.x = -Math.PI / 2
+        scene.add(wallMesh)
+
+        // 壁面の辺（エッジ）を描画
+        const edgeVerts = [
+          v1.x,
+          v1.y,
+          v1.z,
+          v2.x,
+          v2.y,
+          v2.z,
+          r1.x,
+          r1.y,
+          r1.z,
+          r2.x,
+          r2.y,
+          r2.z,
+          v1.x,
+          v1.y,
+          v1.z,
+          r1.x,
+          r1.y,
+          r1.z,
+          v2.x,
+          v2.y,
+          v2.z,
+          r2.x,
+          r2.y,
+          r2.z,
+        ]
+        const edgeGeom = new THREE.BufferGeometry()
+        edgeGeom.setAttribute('position', new THREE.Float32BufferAttribute(edgeVerts, 3))
+        const edgeMat = new THREE.LineBasicMaterial({ color: 0x000000, linewidth: 5 })
+        const edgeLines = new THREE.LineSegments(edgeGeom, edgeMat)
+        edgeLines.rotation.x = -Math.PI / 2
+        scene.add(edgeLines)
+      }
+    }
+
+    // Floorを貼る
+    initFloor(scene, floorHeight * scale * 1.3)
+  })
 }
 
 export default ThreeCanvas

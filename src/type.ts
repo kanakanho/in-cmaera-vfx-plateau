@@ -1,3 +1,4 @@
+import type { Vector3 } from 'three'
 import z from 'zod'
 
 export const zMatrix4x4 = z.array(z.array(z.number()).length(4)).length(4)
@@ -23,3 +24,14 @@ export const zSendMessage = z.object({
 })
 
 export type ZSendMessage = z.infer<typeof zSendMessage>
+
+export interface DefaultLocation {
+  lat: number
+  lon: number
+  height: number
+}
+
+export interface BuildingData {
+  id: string
+  locations: Vector3[]
+}
